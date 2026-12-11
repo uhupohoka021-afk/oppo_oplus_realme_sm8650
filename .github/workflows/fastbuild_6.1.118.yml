@@ -1,4 +1,4 @@
-name: 6.1.118 欧加真OKI内核快速构建
+name: 老弟专用内核构建
 
 env:
   TZ: Asia/Shanghai
