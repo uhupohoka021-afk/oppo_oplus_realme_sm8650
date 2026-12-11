@@ -25,6 +25,11 @@ on:
           - 'ksu'
           - 'finasu'
           - 'none'
+      ksu_ref:
+        description: '内核侧钉版本（仅 SukiSU-Nova：填 2026-12-06 这样的日期或提交 sha；留空=上游最新）'
+        required: false
+        type: string
+        default: ''
       ksu_channel:
         description: '管理器通道（正式=上游最新 Release 版；测试=上游最新提交）'
         required: true
@@ -297,6 +302,7 @@ jobs:
           cd kernel_workspace
           KSU_TYPE="${{ github.event.inputs.ksu_type }}"
           KSU_CHANNEL="${{ github.event.inputs.ksu_channel }}"
+          KSU_REF="${{ github.event.inputs.ksu_ref }}"
           echo "管理器：$KSU_TYPE / 通道：$KSU_CHANNEL"
 
           # 取上游最新 Release 标签（优先稳定版，跳过 -rc/-alpha/-beta 等预发布）
@@ -337,7 +343,21 @@ jobs:
             echo "正在配置 SukiSU Nova..."
             curl -LSs "https://raw.githubusercontent.com/SukiSU-Nova/SukiSU-Nova/refs/heads/builtin/kernel/setup.sh" | bash -s builtin
             pin_to_release KernelSU https://github.com/SukiSU-Nova/SukiSU-Nova.git
-            if [[ "$KSU_CHANNEL" == "正式" ]]; then
+            # 可选：把内核侧钉到指定日期/提交（留空=跟随最新，正式/测试通道照旧）
+            if [[ -n "$KSU_REF" ]]; then
+              git -C KernelSU fetch --unshallow origin 2>/dev/null || true
+              if [[ "$KSU_REF" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]; then
+                PIN_COMMIT=$(git -C KernelSU rev-list -1 --before="${KSU_REF}T23:59:59Z" HEAD)
+              else
+                PIN_COMMIT="$KSU_REF"
+              fi
+              if [[ -z "$PIN_COMMIT" ]] || ! git -C KernelSU checkout -f "$PIN_COMMIT"; then
+                echo "::error::KSU_REF=$KSU_REF 无法切换到对应提交"
+                exit 1
+              fi
+              echo "内核侧已钉到：$(git -C KernelSU log --oneline -1)"
+              KSU_VERSION=$(expr $(git -C KernelSU rev-list --count HEAD) + 30000 - 4001)
+            elif [[ "$KSU_CHANNEL" == "正式" ]]; then
               KSU_VERSION=$(ksu_version_30000 KernelSU)
             else
               # 测试通道对齐杂鱼最新管理器版本号
