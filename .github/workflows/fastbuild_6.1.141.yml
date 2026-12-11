@@ -413,8 +413,11 @@ jobs:
             # FinaSU 内核按 size+hash 校验管理器签名，取官方最新 Release APK 的签名
             CERT_TMP=$(mktemp -d)
             CERT_INFO=""
-            if gh release download --repo LyraVoid/FinaSU --pattern '*.apk' --dir "$CERT_TMP" 2>/dev/null; then
-              CERT_INFO=$(python3 "${{ github.workspace }}/.github/scripts/finasu_cert.py" "$CERT_TMP"/*.apk | head -n1 || true)
+            # 工作流没有 actions/checkout，脚本要现取（其余补丁也是这么拿的）
+            CERT_PY=/tmp/finasu_cert.py
+            wget -q "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$GITHUB_REF_NAME/.github/scripts/finasu_cert.py" -O "$CERT_PY" || echo "::warning::签名提取脚本下载失败"
+            if [[ -s "$CERT_PY" ]] && gh release download --repo LyraVoid/FinaSU --pattern '*.apk' --dir "$CERT_TMP" 2>/dev/null; then
+              CERT_INFO=$(python3 "$CERT_PY" "$CERT_TMP"/*.apk | head -n1 || true)
             fi
             if [[ -n "$CERT_INFO" ]]; then
               echo "FINASU_CERT_SIZE=${CERT_INFO%% *}" >> $GITHUB_ENV
