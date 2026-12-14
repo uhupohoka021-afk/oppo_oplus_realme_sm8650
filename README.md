@@ -42,7 +42,7 @@
 | 输入 | 作用 | 示例 |
 | --- | --- | --- |
 | `kernel_suffix` | 版本串后缀 | `android14-11-o-gca13bffobf09` |
-| `kernel_build_timestamp` | `#1 SMP PREEMPT <时间>` | `Wed Aug 20 07:17:20 UTC 2025` |
+| `kernel_build_timestamp` | `#1 SMP PREEMPT <时间>` | `Wed Aug 20 07:17:20 UTC 2025`（6.1.118 已内置该原厂默认值） |
 | `kernel_build_version` | `#<数字>` | `1` |
 | `kernel_build_user` / `kernel_build_host` | `/proc/version` 里的 `user@host` | `root` / `build` |
 
