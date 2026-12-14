@@ -96,6 +96,26 @@ on:
         required: false
         type: string
         default: ''
+      kernel_build_timestamp:
+        description: '伪装用内核构建时间(留空=用真实/faketime时间; 格式如 Wed Aug 20 07:17:20 UTC 2025)'
+        required: false
+        type: string
+        default: ''
+      kernel_build_user:
+        description: '伪装用编译用户(对应 /proc/version 里的 user@host, 留空保持默认)'
+        required: false
+        type: string
+        default: ''
+      kernel_build_host:
+        description: '伪装用编译主机(对应 /proc/version 里的 user@host, 留空保持默认)'
+        required: false
+        type: string
+        default: ''
+      kernel_build_version:
+        description: '伪装用构建号(对应版本串里的 #1 那个数字, 留空保持默认)'
+        required: false
+        type: string
+        default: ''
 
 jobs:
   build:
@@ -646,6 +666,29 @@ jobs:
             done
           fi
            
+      - name: 设置内核构建身份
+        run: |
+          # 对齐原厂基线用：这些变量由内核 init/Makefile 直接读取（build-timestamp/build-version）
+          if [[ -n "${{ github.event.inputs.kernel_build_timestamp }}" ]]; then
+            echo "KBUILD_BUILD_TIMESTAMP=${{ github.event.inputs.kernel_build_timestamp }}" >> $GITHUB_ENV
+            echo "内核构建时间: ${{ github.event.inputs.kernel_build_timestamp }}"
+          fi
+          if [[ -n "${{ github.event.inputs.kernel_build_version }}" ]]; then
+            echo "KBUILD_BUILD_VERSION=${{ github.event.inputs.kernel_build_version }}" >> $GITHUB_ENV
+            echo "内核构建号: ${{ github.event.inputs.kernel_build_version }}"
+          fi
+          if [[ -n "${{ github.event.inputs.kernel_build_user }}" ]]; then
+            echo "KBUILD_BUILD_USER=${{ github.event.inputs.kernel_build_user }}" >> $GITHUB_ENV
+            echo "内核编译用户: ${{ github.event.inputs.kernel_build_user }}"
+          fi
+          if [[ -n "${{ github.event.inputs.kernel_build_host }}" ]]; then
+            echo "KBUILD_BUILD_HOST=${{ github.event.inputs.kernel_build_host }}" >> $GITHUB_ENV
+            echo "内核编译主机: ${{ github.event.inputs.kernel_build_host }}"
+          fi
+          if [[ -z "${{ github.event.inputs.kernel_build_timestamp }}" ]]; then
+            echo "未指定构建时间，沿用 build-timestamp-auto（会被 libfaketime / ccache 影响）"
+          fi
+
       - name: 构建内核
         run: |
           WORKDIR="$(pwd)"

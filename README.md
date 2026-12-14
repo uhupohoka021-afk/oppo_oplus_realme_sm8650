@@ -24,6 +24,7 @@
 - [x] 欧加真 MT6989 通用OKI内核（基于一加Ace5竞速版 6.1.115 官方内核源码，其他同内核版本非MT6989机型可自行测试，部分机型可完全兼容）
 - [x] 欧加真 MT6897 通用OKI内核（基于一加平板 6.1.128 官方内核源码，其他同内核版本非MT6897机型可自行测试，部分机型可完全兼容）
 - [x] BakaSU/SukiSU Nova/FinaSU/KernelSU Next/原版KernelSU多版本KSU可选
+- [x] 可指定内核构建身份（版本后缀 / 构建时间 / 构建号 / user@host），用于把 uname 对齐到原厂基线
 - [x] 引入独家设计的 [ccache-ECS](https://github.com/cctv18/ccache-ECS) 缓存及大量编译流程优化，编译时间可稳定在约6min *(首次编译时会拉取公共预置ccache，从第二次开始没有大量配置改动的情况下，单次编译时间约6min；距离上一次调用两周未调用后缓存会被自动清除，此时编译会自动重建缓存)*
 - [x] 引入O2编译优化，改善内核运行性能
 - [x] ~~可选manual/kprobes/syscall钩子模式(kprobes钩子模式下支持切换至sus su模式)~~ 由于最新版KSU已更新inline hook，故旧版manual/syscall钩子已作废
@@ -35,6 +36,18 @@
 - [x] 添加了对[Mountify](https://github.com/backslashxx/mountify)模块的支持
 - [x] 加入Re:Kernel支持，与Freezer，NoActive等软件配合降低功耗
 - [x] 加入内核防格基带保护(By [@showdo](https://github.com/showdo))，有效防止恶意格机脚本/程序对系统分区数据的破坏
+## 伪装原厂内核身份
+春秋等检测会把 uname 的版本串与构建时间拿去和原厂基线比对。构建时可选填：
+
+| 输入 | 作用 | 示例 |
+| --- | --- | --- |
+| `kernel_suffix` | 版本串后缀 | `android14-11-o-gca13bffobf09` |
+| `kernel_build_timestamp` | `#1 SMP PREEMPT <时间>` | `Wed Aug 20 07:17:20 UTC 2025` |
+| `kernel_build_version` | `#<数字>` | `1` |
+| `kernel_build_user` / `kernel_build_host` | `/proc/version` 里的 `user@host` | `root` / `build` |
+
+真正的原厂值请从同一版本原厂系统的 `uname -a` / `cat /proc/version` 抄；四项齐全时内核从编译起就报原厂身份，不需要事后用 SUSFS 伪装。本地构建时直接 `export KBUILD_BUILD_TIMESTAMP=...` 也能生效。
+
 ## 待实现：
 - [ ] zram内置化，无需外置zram.ko挂载 ~~（有了新版 lz4&zstd 补丁真的还有必要吗）~~
 - [ ] Nethunter 网卡监听模式支持
