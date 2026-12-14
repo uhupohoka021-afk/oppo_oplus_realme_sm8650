@@ -12,13 +12,14 @@ on:
   workflow_dispatch:
     inputs:
       ksu_type:
-        description: 'KernelSU分支(BakaSU/SukiSU Nova(builtin,内置SUSFS)/KernelSU Next/KSU(原版)/无内置KSU,默认BakaSU)'
+        description: 'KernelSU分支(BakaSU/SukiSU Nova(builtin,内置SUSFS)/FinaSU/KernelSU Next/KSU(原版)/无内置KSU,默认BakaSU)'
         required: true
         type: choice
         default: 'bakasu'
         options:
           - 'bakasu'
           - 'sukisu'
+          - 'finasu'
           - 'ksunext'
           - 'ksu'
           - 'none'
@@ -285,6 +286,56 @@ jobs:
             # 存储版本号到 GitHub 环境变量
             echo "KSUVER=$KSU_VERSION" >> $GITHUB_ENV
             echo "ksuver=$KSU_VERSION" >> $GITHUB_OUTPUT
+          elif [[ ${{ github.event.inputs.ksu_type }} == "finasu" ]]; then
+            echo "正在配置 FinaSU（上游最新 release，内核内置 SUSFS）..."
+            # 解析最新 release 的 tag 与管理器 APK（内置内核要编入管理器签名）
+            FINA_REL=$(curl -fsS "https://api.github.com/repos/LyraVoid/FinaSU/releases/latest" || true)
+            FINA_TAG=$(printf '%s' "$FINA_REL" | jq -r '.tag_name // empty' 2>/dev/null || true)
+            if [ -z "$FINA_TAG" ]; then
+              FINA_TAG=master
+              echo "::warning::无法解析 FinaSU 最新 release，改用 master"
+            fi
+            echo "FinaSU 版本: $FINA_TAG"
+            git clone --quiet "https://github.com/LyraVoid/FinaSU.git" ./FinaSU \
+              || { echo "::error::无法获取 FinaSU 源码（github.com/LyraVoid/FinaSU）"; exit 1; }
+            git -C ./FinaSU checkout --quiet "$FINA_TAG" \
+              || echo "::warning::切换到 $FINA_TAG 失败，继续使用默认分支"
+            # 与上游 kernel/setup.sh 相同的接入方式：drivers/kernelsu -> FinaSU/kernel
+            ln -sfn "$(realpath --relative-to=common/drivers ./FinaSU/kernel)" common/drivers/kernelsu
+            grep -q "kernelsu" common/drivers/Makefile || printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> common/drivers/Makefile
+            grep -q 'source "drivers/kernelsu/Kconfig"' common/drivers/Kconfig || sed -i '/endmenu/i\source "drivers/kernelsu/Kconfig"' common/drivers/Kconfig
+            # 版本号算法与 kernel/Kbuild 一致：30000 + HEAD 提交数，与管理器 versionCode 同源
+            FINA_COMMITS=$(git -C ./FinaSU rev-list --count HEAD 2>/dev/null || echo 0)
+            if [ -n "$FINA_COMMITS" ] && [ "$FINA_COMMITS" != "0" ]; then
+              KSU_VERSION=$((30000 + FINA_COMMITS))
+            else
+              KSU_VERSION=114514
+            fi
+            echo "FinaSU 内核版本号: $KSU_VERSION（提交数: ${FINA_COMMITS:-未知}）"
+            echo "KSUVER=$KSU_VERSION" >> $GITHUB_ENV
+            echo "ksuver=$KSU_VERSION" >> $GITHUB_OUTPUT
+            # 内置内核把管理器签名编进镜像：签名不一致时管理器会提示驱动不可用
+            KSU_MAKE_ARGS="KSU_REQUIRE_PREINIT=1"
+            FINA_APK_URL=$(printf '%s' "$FINA_REL" | jq -r '[.assets[]?.browser_download_url | select(test("-release\\.apk$"))] | first // empty' 2>/dev/null || true)
+            if [ -n "$FINA_APK_URL" ] && curl -fsSL -o /tmp/finasu-manager.apk "$FINA_APK_URL"; then
+              if curl -fsSL -o /tmp/finasu-signature.py "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$GITHUB_REF_NAME/scripts/finasu-signature.py"; then
+                FINA_SIG=$(python3 /tmp/finasu-signature.py /tmp/finasu-manager.apk 2>/dev/null || true)
+                if [ -n "$FINA_SIG" ]; then
+                  FINA_SIZE=${FINA_SIG%% *}
+                  FINA_HASH=${FINA_SIG##* }
+                  echo "FinaSU 管理器签名: size=$FINA_SIZE hash=$FINA_HASH"
+                  KSU_MAKE_ARGS="$KSU_MAKE_ARGS KSU_EXPECTED_SIZE=$FINA_SIZE KSU_EXPECTED_HASH=$FINA_HASH"
+                else
+                  echo "::warning::解析 FinaSU 管理器签名失败，内核将使用 Kbuild 里的占位常量（管理器可能无法识别）"
+                fi
+              else
+                echo "::warning::下载签名解析脚本失败，内核将使用 Kbuild 里的占位常量（管理器可能无法识别）"
+              fi
+              rm -f /tmp/finasu-manager.apk /tmp/finasu-signature.py
+            else
+              echo "::warning::未下载到 FinaSU 管理器 APK，内核将使用 Kbuild 里的占位常量（管理器可能无法识别）"
+            fi
+            echo "KSU_MAKE_ARGS=$KSU_MAKE_ARGS" >> $GITHUB_ENV
           elif [[ ${{ github.event.inputs.ksu_type }} == "ksunext" ]]; then
             echo "正在配置KernelSU Next..."
             curl -LSs "https://raw.githubusercontent.com/pershoot/KernelSU-Next/refs/heads/dev-susfs/kernel/setup.sh" | bash -s dev-susfs
@@ -384,6 +435,11 @@ jobs:
           echo "CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG=y" >> ./common/arch/arm64/configs/gki_defconfig
           echo "CONFIG_KSU_SUSFS_OPEN_REDIRECT=y" >> ./common/arch/arm64/configs/gki_defconfig
           echo "CONFIG_KSU_SUSFS_SUS_MAP=y" >> ./common/arch/arm64/configs/gki_defconfig
+          if [[ ${{ github.event.inputs.ksu_type }} == "finasu" ]]; then
+            # FinaSU 内置模式：SUSFS 内联钩子后端 + SUSFS 要求的线程信息布局
+            echo "CONFIG_KSU_HOOK_SUSFS_INLINE=y" >> ./common/arch/arm64/configs/gki_defconfig
+            echo "CONFIG_THREAD_INFO_IN_TASK=y" >> ./common/arch/arm64/configs/gki_defconfig
+          fi
           
       - name: 添加 KSU & 其他配置项
         run: |
@@ -406,8 +462,12 @@ jobs:
           echo "CONFIG_CC_OPTIMIZE_FOR_PERFORMANCE=y" >> ./common/arch/arm64/configs/gki_defconfig
           #禁用 defconfig 检查
           sed -i 's/check_defconfig//' ./common/build.config.gki
-          #跳过将uapi标准头安装到 usr/include 目录的不必要操作，节省编译时间
-          echo "CONFIG_HEADERS_INSTALL=n" >> ./common/arch/arm64/configs/gki_defconfig
+          #FinaSU 内置模式要靠 usr/include 编 preinit，其余分支跳过以节省编译时间
+          if [[ ${{ github.event.inputs.ksu_type }} == "finasu" ]]; then
+            echo "CONFIG_HEADERS_INSTALL=y" >> ./common/arch/arm64/configs/gki_defconfig
+          else
+            echo "CONFIG_HEADERS_INSTALL=n" >> ./common/arch/arm64/configs/gki_defconfig
+          fi
           # 应用 CVE_2026_43499 修复补丁
           cd common
           wget https://github.com/$GITHUB_REPOSITORY/raw/refs/heads/$GITHUB_REF_NAME/other_patch/cve-2026-43499-rtmutex-6.1.patch
@@ -648,7 +708,7 @@ jobs:
           sudo rm -rf /opt/ghc &
           sudo rm -rf /opt/hostedtoolcache/CodeQL &
           make -j$(nproc --all) LLVM=1 ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- CC="ccache clang" LD="ld.lld" HOSTLD=ld.lld O=out KCFLAGS+=-O2 KCFLAGS+=-Wno-error gki_defconfig &&
-          make -j$(nproc --all) LLVM=1 ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- CC="$(pwd)/cc-wrapper" LD="$(pwd)/ld-wrapper" HOSTLD=ld.lld O=out KCFLAGS+=-O2 KCFLAGS+=-Wno-error Image
+          make -j$(nproc --all) LLVM=1 ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- CC="$(pwd)/cc-wrapper" LD="$(pwd)/ld-wrapper" HOSTLD=ld.lld O=out KCFLAGS+=-O2 KCFLAGS+=-Wno-error $KSU_MAKE_ARGS Image
           
           # 编译后时间劫持二次校验
           echo "--- 编译后环境时间: $(LD_PRELOAD=$PRELOAD_LIBS date) ---"
@@ -695,6 +755,8 @@ jobs:
             KSU_TYPENAME="SukiSU"
           elif [[ ${{ github.event.inputs.ksu_type }} == "bakasu" ]]; then
             KSU_TYPENAME="BakaSU"
+          elif [[ ${{ github.event.inputs.ksu_type }} == "finasu" ]]; then
+            KSU_TYPENAME="FinaSU"
           elif [[ ${{ github.event.inputs.ksu_type }} == "ksunext" ]]; then
             KSU_TYPENAME="KSUNext"
           elif [[ ${{ github.event.inputs.ksu_type }} == "ksu" ]]; then
@@ -795,6 +857,8 @@ jobs:
             KSU_TYPENAME="SukiSU"
           elif [[ ${{ github.event.inputs.ksu_type }} == "bakasu" ]]; then
             KSU_TYPENAME="BakaSU"
+          elif [[ ${{ github.event.inputs.ksu_type }} == "finasu" ]]; then
+            KSU_TYPENAME="FinaSU"
           elif [[ ${{ github.event.inputs.ksu_type }} == "ksunext" ]]; then
             KSU_TYPENAME="KernelSU Next"
           elif [[ ${{ github.event.inputs.ksu_type }} == "ksu" ]]; then
@@ -827,6 +891,7 @@ jobs:
           - 内核级基带保护支持：${{ github.event.inputs.baseband_guard }}
           - BakaSU管理器下载：[BakaSU_CI](https://github.com/cctv18/BakaSU_CI/releases)
           - SukiSU管理器下载：[SukiSU Releases（内核与管理器同源，含最新管理器）](https://git.zako.shirkneko.top:20004/shirkneko/SukiSU/releases)
+          - FinaSU管理器下载：[FinaSU Releases（内核与管理器同版本）](https://github.com/LyraVoid/FinaSU/releases)
           - KernelSU Next管理器下载：[KernelSU-Next](https://github.com/KernelSU-Next/KernelSU-Next/releases)
           - KSU原版管理器下载：[KernelSU](https://github.com/tiann/KernelSU/releases)
           
@@ -851,27 +916,41 @@ jobs:
             --notes-file release_notes.md \
             release_zips/AnyKernel3_*.zip
 
-      - name: 附带匹配版本的 SukiSU 管理器
-        if: github.event.inputs.ksu_type == 'sukisu'
+      - name: 附带匹配版本的管理器 APK
+        if: github.event.inputs.ksu_type == 'sukisu' || github.event.inputs.ksu_type == 'finasu'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -uo pipefail
           KSUVER="${{ needs.build.outputs.ksuver }}"
+          KSU_TYPE="${{ github.event.inputs.ksu_type }}"
           TAG="${TAG_HEAD}-${TIME}"
-          echo "内核 SukiSU 版本号: $KSUVER，发布 tag: $TAG"
-          # 管理器由上游 CI 构建并发布在 Codeberg 发布页，文件名含构建号，例如
-          # SukiSU_Nova_v3.0.0-r1_35192-arm64-v8a-release.apk
-          ASSETS_API="https://codeberg.org/api/v1/repos/zako_nya/SukiSU/releases"
-          APK_URL=$(curl -fsS "$ASSETS_API" | jq -r --arg ver "$KSUVER" \
-            '[.[].assets[]?.browser_download_url | select(test("_" + $ver + "-arm64-v8a-release\\.apk$"))] | first // empty')
-          if [ -z "$APK_URL" ]; then
-            echo "::warning::未找到构建号 ${KSUVER} 的 SukiSU 管理器，改用最新的 arm64 构建（管理器可能提示需要更新）"
-            APK_URL=$(curl -fsS "$ASSETS_API" | jq -r \
-              '[.[].assets[]?.browser_download_url | select(test("-arm64-v8a-release\\.apk$"))] | first // empty')
+          echo "内核版本号: $KSUVER，类型: $KSU_TYPE，发布 tag: $TAG"
+          APK_URL=""
+          if [ "$KSU_TYPE" = "sukisu" ]; then
+            # SukiSU 由上游 CI 构建并发布在 Codeberg 发布页，文件名含构建号，例如
+            # SukiSU_Nova_v3.0.0-r1_35192-arm64-v8a-release.apk
+            ASSETS_API="https://codeberg.org/api/v1/repos/zako_nya/SukiSU/releases"
+            APK_URL=$(curl -fsS "$ASSETS_API" | jq -r --arg ver "$KSUVER" \
+              '[.[].assets[]?.browser_download_url | select(test("_" + $ver + "-arm64-v8a-release\\.apk$"))] | first // empty')
+            if [ -z "$APK_URL" ]; then
+              echo "::warning::未找到构建号 ${KSUVER} 的 SukiSU 管理器，改用最新的 arm64 构建（管理器可能提示需要更新）"
+              APK_URL=$(curl -fsS "$ASSETS_API" | jq -r \
+                '[.[].assets[]?.browser_download_url | select(test("-arm64-v8a-release\\.apk$"))] | first // empty')
+            fi
+          else
+            # FinaSU 管理器与 latest release 同版本，文件名形如 FinaSU_v2.0.4_33428-release.apk
+            FINA_REL=$(curl -fsS "https://api.github.com/repos/LyraVoid/FinaSU/releases/latest" || true)
+            APK_URL=$(printf '%s' "$FINA_REL" | jq -r --arg ver "$KSUVER" \
+              '[.assets[]?.browser_download_url | select(test("_" + $ver + "-release\\.apk$"))] | first // empty')
+            if [ -z "$APK_URL" ]; then
+              echo "::warning::未找到构建号 ${KSUVER} 的 FinaSU 管理器，改用最新 release 的 APK（版本号可能不一致）"
+              APK_URL=$(printf '%s' "$FINA_REL" | jq -r \
+                '[.assets[]?.browser_download_url | select(test("-release\\.apk$"))] | first // empty')
+            fi
           fi
           if [ -z "$APK_URL" ]; then
-            echo "::warning::无法获取 SukiSU 管理器 APK，请到 https://git.zako.shirkneko.top:20004/shirkneko/SukiSU/releases 手动下载"
+            echo "::warning::无法获取管理器 APK，请手动下载安装"
             exit 0
           fi
           APK_NAME=$(basename "$APK_URL")

@@ -15,7 +15,7 @@ read -p "是否启用susfs？(y/n，默认：y): " APPLY_SUSFS
 APPLY_SUSFS=${APPLY_SUSFS:-y}
 read -p "是否启用 KPM？(y-启用 KpatchNext独立kpm实现, n-关闭kpm，默认：n): " USE_PATCH_LINUX
 USE_PATCH_LINUX=${USE_PATCH_LINUX:-n}
-read -p "KSU分支版本(r=BakaSU, y=SukiSU Nova(builtin,内置SUSFS), n=KernelSU Next, k=KSU, l=lkm模式(无内置KSU), 默认：r): " KSU_BRANCH
+read -p "KSU分支版本(r=BakaSU, y=SukiSU Nova(builtin,内置SUSFS), f=FinaSU(内置SUSFS), n=KernelSU Next, k=KSU, l=lkm模式(无内置KSU), 默认：r): " KSU_BRANCH
 KSU_BRANCH=${KSU_BRANCH:-r}
 read -p "是否应用 lz4 1.10.0 & zstd 1.5.7 补丁？(y/n，默认：y): " APPLY_LZ4
 APPLY_LZ4=${APPLY_LZ4:-y}
@@ -38,6 +38,8 @@ if [[ "$KSU_BRANCH" == "y" || "$KSU_BRANCH" == "Y" ]]; then
   KSU_TYPE="SukiSU Nova"
 elif [[ "$KSU_BRANCH" == "r" || "$KSU_BRANCH" == "R" ]]; then
   KSU_TYPE="BakaSU"
+elif [[ "$KSU_BRANCH" == "f" || "$KSU_BRANCH" == "F" ]]; then
+  KSU_TYPE="FinaSU"
 elif [[ "$KSU_BRANCH" == "n" || "$KSU_BRANCH" == "N" ]]; then
   KSU_TYPE="KernelSU Next"
 elif [[ "$KSU_BRANCH" == "k" || "$KSU_BRANCH" == "K" ]]; then
@@ -125,6 +127,45 @@ elif [[ $KSU_BRANCH == [rR] ]]; then
   echo ">>> 拉取 BakaSU 并设置版本（原 ReSukiSU，内置 SUSFS，兼容 SukiSU 管理器）..."
   curl -LSs "https://raw.githubusercontent.com/Baka-SU/BakaSU/main/kernel/setup.sh" | bash -s main
   echo 'CONFIG_KSU_FULL_NAME_FORMAT="%TAG_NAME%-%COMMIT_SHA%@cctv18"' >> ./common/arch/arm64/configs/gki_defconfig
+elif [[ "$KSU_BRANCH" == "f" || "$KSU_BRANCH" == "F" ]]; then
+  echo ">>> 拉取 FinaSU（最新 release，内核内置 SUSFS）并设置版本..."
+  FINA_REL=$(curl -fsS "https://api.github.com/repos/LyraVoid/FinaSU/releases/latest" || true)
+  FINA_TAG=$(printf '%s' "$FINA_REL" | grep -o '"tag_name": *"[^"]*"' | head -1 | sed 's/.*"\([^"]*\)"$/\1/' || true)
+  if [ -z "$FINA_TAG" ]; then
+    FINA_TAG=master
+    echo ">>> 警告：无法解析最新 release，改用 master"
+  fi
+  echo ">>> FinaSU 版本: $FINA_TAG"
+  git clone "https://github.com/LyraVoid/FinaSU.git" ./FinaSU \
+    || { echo "!!! 无法获取 FinaSU 源码" >&2; exit 1; }
+  git -C ./FinaSU checkout "$FINA_TAG" || echo ">>> 警告：切换 $FINA_TAG 失败，继续用默认分支"
+  ln -sfn "$(realpath --relative-to=common/drivers ./FinaSU/kernel)" common/drivers/kernelsu
+  grep -q "kernelsu" common/drivers/Makefile || printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> common/drivers/Makefile
+  grep -q 'source "drivers/kernelsu/Kconfig"' common/drivers/Kconfig || sed -i '/endmenu/i\source "drivers/kernelsu/Kconfig"' common/drivers/Kconfig
+  FINA_COMMITS=$(git -C ./FinaSU rev-list --count HEAD 2>/dev/null || echo 0)
+  if [ -n "$FINA_COMMITS" ] && [ "$FINA_COMMITS" != "0" ]; then
+    KSU_VERSION=$((30000 + FINA_COMMITS))
+  else
+    KSU_VERSION=114514
+  fi
+  echo ">>> FinaSU 内核版本号: $KSU_VERSION（提交数: ${FINA_COMMITS:-未知}）"
+  # 内置内核要编入管理器签名，否则管理器会提示驱动不可用
+  FINA_MAKE_ARGS="KSU_REQUIRE_PREINIT=1"
+  FINA_APK_URL=$(printf '%s' "$FINA_REL" | grep -o '"browser_download_url": *"[^"]*-release\.apk"' | head -1 | sed 's/.*"\(https[^"]*\)"/\1/' || true)
+  if [ -n "$FINA_APK_URL" ] && curl -fsSL -o /tmp/finasu-manager.apk "$FINA_APK_URL"; then
+    FINA_SIG=$(python3 "$SCRIPT_DIR/../scripts/finasu-signature.py" /tmp/finasu-manager.apk 2>/dev/null || true)
+    if [ -n "$FINA_SIG" ]; then
+      FINA_SIZE=${FINA_SIG%% *}
+      FINA_HASH=${FINA_SIG##* }
+      echo ">>> FinaSU 管理器签名: size=$FINA_SIZE hash=$FINA_HASH"
+      FINA_MAKE_ARGS="$FINA_MAKE_ARGS KSU_EXPECTED_SIZE=$FINA_SIZE KSU_EXPECTED_HASH=$FINA_HASH"
+    else
+      echo ">>> 警告：解析管理器签名失败，内核将使用 Kbuild 占位常量"
+    fi
+    rm -f /tmp/finasu-manager.apk
+  else
+    echo ">>> 警告：未下载到管理器 APK，内核将使用 Kbuild 占位常量"
+  fi
 elif [[ "$KSU_BRANCH" == "n" || "$KSU_BRANCH" == "N" ]]; then
   echo ">>> 拉取 KernelSU Next 并设置版本..."
   curl -LSs "https://raw.githubusercontent.com/pershoot/KernelSU-Next/refs/heads/dev-susfs/kernel/setup.sh" | bash -s dev-susfs
@@ -238,7 +279,11 @@ echo "CONFIG_TMPFS_POSIX_ACL=y" >> "$DEFCONFIG_FILE"
 # 开启O2编译优化配置
 echo "CONFIG_CC_OPTIMIZE_FOR_PERFORMANCE=y" >> "$DEFCONFIG_FILE"
 #跳过将uapi标准头安装到 usr/include 目录的不必要操作，节省编译时间
-echo "CONFIG_HEADERS_INSTALL=n" >> "$DEFCONFIG_FILE"
+if [[ "$KSU_BRANCH" == "f" || "$KSU_BRANCH" == "F" ]]; then
+  echo "CONFIG_HEADERS_INSTALL=y" >> "$DEFCONFIG_FILE"
+else
+  echo "CONFIG_HEADERS_INSTALL=n" >> "$DEFCONFIG_FILE"
+fi
 
 # 应用 CVE_2026_43499 修复补丁
 cd common
@@ -382,7 +427,7 @@ sed -i 's/check_defconfig//' ./common/build.config.gki
 # ===== 编译内核 =====
 echo ">>> 开始编译内核..."
 cd common
-make -j$(nproc --all) LLVM=-20 ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnuabeihf- CC=clang LD=ld.lld HOSTCC=clang HOSTLD=ld.lld O=out KCFLAGS+=-O2 KCFLAGS+=-Wno-error gki_defconfig all
+make -j$(nproc --all) LLVM=-20 ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnuabeihf- CC=clang LD=ld.lld HOSTCC=clang HOSTLD=ld.lld O=out KCFLAGS+=-O2 KCFLAGS+=-Wno-error $FINA_MAKE_ARGS gki_defconfig all
 echo ">>> 内核编译成功！"
 
 # ===== 选择使用 patch_linux (KPM补丁)=====
