@@ -318,7 +318,15 @@ jobs:
             KSU_MAKE_ARGS="KSU_REQUIRE_PREINIT=1"
             FINA_APK_URL=$(printf '%s' "$FINA_REL" | jq -r '[.assets[]?.browser_download_url | select(test("-release\\.apk$"))] | first // empty' 2>/dev/null || true)
             if [ -n "$FINA_APK_URL" ] && curl -fsSL -o /tmp/finasu-manager.apk "$FINA_APK_URL"; then
-              if curl -fsSL -o /tmp/finasu-signature.py "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$GITHUB_REF_NAME/scripts/finasu-signature.py"; then
+              # 新建文件的 raw CDN 可能短时 404，回退到 github.com/raw
+              FINA_SIG_OK=0
+              for sig_url in "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$GITHUB_REF_NAME/scripts/finasu-signature.py" "https://github.com/$GITHUB_REPOSITORY/raw/refs/heads/$GITHUB_REF_NAME/scripts/finasu-signature.py"; do
+                if curl -fsSL -o /tmp/finasu-signature.py "$sig_url"; then
+                  FINA_SIG_OK=1
+                  break
+                fi
+              done
+              if [ "$FINA_SIG_OK" = "1" ]; then
                 FINA_SIG=$(python3 /tmp/finasu-signature.py /tmp/finasu-manager.apk 2>/dev/null || true)
                 if [ -n "$FINA_SIG" ]; then
                   FINA_SIZE=${FINA_SIG%% *}
